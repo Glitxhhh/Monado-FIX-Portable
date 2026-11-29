@@ -7,6 +7,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "guest_mem.h"
 #include "hle.h"
 #include "kernel.h"
 #ifdef _WIN32
@@ -156,7 +157,7 @@ static bool kwait(int64_t timeout_ns, const struct timespec *ts) {
 }
 
 // ------------------------------------------------------------------ memory map
-typedef struct { uint64_t addr, size; uint32_t type, perm; } Region;
+typedef GuestMemRegion Region;
 // [XCDE] 16384 entries (was 1024): other runtimes passed a few thousand regions within minutes of play (WindowSmash
 // 2a7bb23: ~2,500 after one minute of menus, the 4,096 limit after ten minutes of matches). Entries are 24 bytes.
 #define MAX_REGIONS 16384
@@ -167,6 +168,12 @@ static int nregions;
 static _Atomic uint64_t heap_size;
 static uint64_t tls_next = TLS_BASE;
 uint64_t kernel_heap_size(void) { return atomic_load_explicit(&heap_size, memory_order_acquire); }
+bool kernel_memory_valid(uint64_t addr, uint64_t size, uint32_t need) {
+    pthread_mutex_lock(&region_lock);
+    bool ok = guest_mem_valid(regions, nregions, addr, size, need);
+    pthread_mutex_unlock(&region_lock);
+    return ok;
+}
 // Writable guest data regions (heap, mapped/physical memory, module .data): for debug/runtime memory scans.
 int kernel_data_regions(uint64_t *addr, uint64_t *size, int max) {
     int n = 0;

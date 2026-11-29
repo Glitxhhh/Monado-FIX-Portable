@@ -69,6 +69,9 @@ build/test/test_fs_commit.exe
 # IStorageAccessor offset/descriptor bounds (negative, past the end, missing buffers).
 $Z -std=gnu11 -O1 -w -Iruntime -o build/test/test_am_storage.exe tests/native/test_am_storage.c $M/lib/libwinpthread.dll.a
 build/test/test_am_storage.exe
+# IPC descriptor ranges: null, unmapped, crossing-region and wrapping addresses.
+$Z -std=gnu11 -O1 -w -Iruntime -o build/test/test_ipc_ranges.exe tests/native/test_ipc_ranges.c
+build/test/test_ipc_ranges.exe
 
 # [XCDE] T266: middle-button stick click as a pulse, dropped with ZL held.
 $Z -std=c11 -Wall -Wextra -Werror -o build/test/test_stick_click.exe tests/native/test_stick_click.c

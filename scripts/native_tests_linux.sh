@@ -65,6 +65,8 @@ run_test test_nup_package -std=gnu11 -Wall -Wextra -Werror -D_GNU_SOURCE tests/n
 run_test test_fs_commit -std=gnu11 -w tests/native/test_fs_commit.c -lpthread
 # IStorageAccessor offset/descriptor bounds (negative, past the end, missing buffers).
 run_test test_am_storage -std=gnu11 -w tests/native/test_am_storage.c -lpthread
+# IPC descriptor ranges: null, unmapped, crossing-region and wrapping addresses.
+run_test test_ipc_ranges -std=c11 -Wall -Wextra -Werror tests/native/test_ipc_ranges.c
 
 if pkg-config --exists shaderc 2>/dev/null || echo '#include <shaderc/shaderc.h>' | "$CC" -x c -E - >/dev/null 2>&1; then
   SHADERC_LIBS="$(pkg-config --libs shaderc 2>/dev/null || echo -lshaderc_shared)"

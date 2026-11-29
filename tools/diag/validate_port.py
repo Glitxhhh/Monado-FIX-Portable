@@ -120,6 +120,7 @@ def main():
         'test_cliff_batch', 'test_display_options', 'test_port_core', 'test_gpu_probe',
         'test_render_policy', 'test_settings_roundtrip', 'test_stick_click', 'test_tex_resize',
         'test_time_math', 'test_movie_buf', 'test_ui_scale', 'test_window_size', 'test_utf8_paths',
+        'test_ipc_ranges',
     ]  # (test_precompile_sig is built from extra_sources above: it needs its own source unit + macro; do not list it twice)
     for test in [*standalone_tests, *[k for k in extra_sources if k != 'test_settings_roundtrip']]:
         if test in args.skip_test:

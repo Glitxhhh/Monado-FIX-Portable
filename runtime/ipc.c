@@ -3,8 +3,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "guest_mem.h"
 #include "hle.h"
 #include "ipc.h"
+
+#define IPC_BAD_ADDRESS 0xCC01  // KernelError_InvalidAddress: a descriptor range is not mapped for its direction
 
 #ifdef __APPLE__
 extern const ServiceDef __start_services[] __asm__("section$start$__DATA$__services");
@@ -84,6 +87,19 @@ SERVICE("sm:", sm_handler) {
 // ------------------------------------------------------------------ message codec
 static uint64_t buf_addr(const uint32_t *w) {
     return w[1] | ((uint64_t)(w[2] >> 28) << 32) | ((uint64_t)((w[2] >> 2) & 7) << 36);
+}
+
+// Every decoded descriptor must name memory the server may actually touch: X/A are read, B/C are written.
+static bool ipc_buffers_valid(const IpcReq *req) {
+    for (int i = 0; i < req->nx; i++)
+        if (!kernel_memory_valid(req->x[i].addr, req->x[i].size, GUEST_MEM_READ)) return false;
+    for (int i = 0; i < req->na; i++)
+        if (!kernel_memory_valid(req->a[i].addr, req->a[i].size, GUEST_MEM_READ)) return false;
+    for (int i = 0; i < req->nb; i++)
+        if (!kernel_memory_valid(req->b[i].addr, req->b[i].size, GUEST_MEM_WRITE)) return false;
+    for (int i = 0; i < req->nc; i++)
+        if (!kernel_memory_valid(req->c[i].addr, req->c[i].size, GUEST_MEM_WRITE)) return false;
+    return true;
 }
 
 int ipc_handle_request(Cpu *c, uint32_t handle) {
@@ -175,6 +191,11 @@ int ipc_handle_request(Cpu *c, uint32_t handle) {
         if (sess->domain) {
             target = req.domain_obj < 256 ? sess->domain->objs[req.domain_obj] : NULL;
             if (!target) { LOG("[ipc] domain object %u missing\n", req.domain_obj); return 0xE401; }
+        }
+        if (!ipc_buffers_valid(&req)) {
+            LOG("[ipc] invalid buffer range on %s cmd %u (x%d a%d b%d c%d)\n", target->name, req.cmd, req.nx, req.na,
+                req.nb, req.nc);
+            return IPC_BAD_ADDRESS;
         }
         if (diag_usage_on()) diag_use("ipc", "%s cmd %u", target->name, req.cmd);  // [XCDE] T034
         target->handler(target, &req, &resp);
