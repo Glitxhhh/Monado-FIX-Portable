@@ -4836,10 +4836,13 @@ static int nsnaps;
 // [XCDE] issue #25: a freed texture's address can be reused by a new one; without this the
 // snapshot caches still match it by pointer and a stale snapshot is bound (textures that
 // "jump", broken models after long sessions).
+void vk_tmp_depth_texture_gone(NvnTexture *t);  // (tmp_depth state, below with the camera)
 void vk_texture_gone(NvnTexture *t) {
     snapshots_invalidate(t);
     for (int k = 0; k < 8; k++) if (snap_tex[k] == t) { snap_tex[k] = NULL; snap_ok[k] = false; snap_ok_mask &= (uint8_t)~(1u << k); }
     for (int k = 0; k < nsnaps; k++) if (snaps[k].key == t) snaps[k].key = NULL;  // (image is reused, key is not)
+    vk_tmp_depth_texture_gone(t);
+    tmp_velocity_gone((TexBackend *)t->backend);
 }
 
 static NvnTexture *shader_texture_object(int stage, ShaderTexture *st_) {
@@ -7279,6 +7282,14 @@ void vk_tmp_frame_state(const TmpCamera **cam, uint64_t *frame, TexBackend **dep
 // A world camera bound over another depth target (shadow maps, reflections, a smaller copy) is not the scene's: taking
 // it gave the upscalers the wrong camera and jittered the wrong draws.
 static uint64_t tmp_cam_frame = ~0ull;
+// [XCDE] the kept scene depth object is being freed (resolution / level change, reboot): drop it and its camera before
+// the next prepass or present dereferences the freed NvnTexture. The next draw with the scene camera finds both again.
+void vk_tmp_depth_texture_gone(NvnTexture *t) {
+    if (tmp_depth_tex != t) return;
+    tmp_depth_tex = NULL;
+    tmp_cam.ok = false;
+    tmp_cam_frame = ~0ull;
+}
 static bool tmp_scene_like(const NvnTexture *d) {
     extern void output_scale_base(uint32_t *w, uint32_t *h);
     uint32_t bw, bh;
