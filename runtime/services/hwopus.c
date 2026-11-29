@@ -45,6 +45,7 @@ static void decoder(Service *s, IpcReq *req, IpcResp *resp) {
     case 4:  // DecodeInterleavedWithPerfOld
     case 6:  // DecodeInterleavedWithPerfAndResetOld(reset_context)
     case 8:  // DecodeInterleaved(reset_context) (what SDK 9.3.1's nn::codec uses)
+        if (!req_has_data(req, 1)) { resp->result = IPC_RESULT_INVALID_REQUEST; break; }
         if (req->cmd != 4 && IN(uint8_t, 0) && d && d->dec) opus_decoder_ctl(d->dec, OPUS_RESET_STATE);
         if (decode(d, req, &consumed, &samples)) { resp->result = MAKE_RESULT(111, 3); break; }
         OUT(int32_t, 0) = consumed, OUT(int32_t, 4) = samples;
@@ -65,6 +66,7 @@ SERVICE("hwopus", hwopus) {
     (void)s;
     switch (req->cmd) {
     case 0: {  // OpenHardwareOpusDecoder(params{rate, channels}, work_buffer_size) -> IHardwareOpusDecoder
+        if (!req_has_data(req, 8)) { resp->result = IPC_RESULT_INVALID_REQUEST; break; }
         Decoder *d = calloc(1, sizeof *d);
         d->rate = (int)IN(uint32_t, 0), d->channels = (int)IN(uint32_t, 4);
         int err = 0;
@@ -76,6 +78,7 @@ SERVICE("hwopus", hwopus) {
         break;
     }
     case 1:  // GetWorkBufferSize(params) -> u32
+        if (!req_has_data(req, 8)) { resp->result = IPC_RESULT_INVALID_REQUEST; break; }
         OUT(uint32_t, 0) = work_size(IN(uint32_t, 4));
         resp_size(resp, 4);
         break;

@@ -26,8 +26,9 @@ static void applet_resource(Service *s, IpcReq *req, IpcResp *resp) {
         static int nlog;
         if (nlog++ < 12)
             LOG("[applet_resource] cmd %u | args %#x %#x | buffers x:%u a:%u b:%u\n", req->cmd,
-                IN(uint32_t, 0), IN(uint32_t, 8), req->nx ? (uint32_t)req->x[0].size : 0,
-                req->na ? (uint32_t)req->a[0].size : 0, req->nb ? (uint32_t)req->b[0].size : 0);
+                req_has_data(req, 4) ? IN(uint32_t, 0) : 0, req_has_data(req, 12) ? IN(uint32_t, 8) : 0,
+                req->nx ? (uint32_t)req->x[0].size : 0, req->na ? (uint32_t)req->a[0].size : 0,
+                req->nb ? (uint32_t)req->b[0].size : 0);
     }
 }
 
@@ -91,7 +92,8 @@ SERVICE("hid", hid) {
         static int nlog;
         if (nlog++ < 30) {
             LOG("[hid] cmd %u | args %#x %#x %#x %#x | buffers x:%u a:%u b:%u\n", req->cmd,
-                IN(uint32_t, 0), IN(uint32_t, 8), IN(uint32_t, 16), IN(uint32_t, 24),
+                req_has_data(req, 4) ? IN(uint32_t, 0) : 0, req_has_data(req, 12) ? IN(uint32_t, 8) : 0,
+                req_has_data(req, 20) ? IN(uint32_t, 16) : 0, req_has_data(req, 28) ? IN(uint32_t, 24) : 0,
                 req->nx ? (uint32_t)req->x[0].size : 0, req->na ? (uint32_t)req->a[0].size : 0,
                 req->nb ? (uint32_t)req->b[0].size : 0);
         }
@@ -131,6 +133,7 @@ SERVICE("set", set) {
     case 0: OUT(uint64_t, 0) = lang_code(settings_language()); resp_size(resp, 8); break;  // GetLanguageCode
     case 1: language_list(req, resp, NLANG); break;                                   // GetAvailableLanguageCodes
     case 2: {                                                                      // MakeLanguageCode
+        if (!req_has_data(req, 4)) { resp->result = IPC_RESULT_INVALID_REQUEST; break; }
         uint32_t i = IN(uint32_t, 0);
         OUT(uint64_t, 0) = i < NLANG ? lang_code(languages[i]) : 0;
         resp_size(resp, 8);
@@ -150,7 +153,7 @@ SERVICE("set:sys", set_sys) {
     switch (req->cmd) {
     case 3: case 4: {  // GetFirmwareVersion(2) -> B buffer 0x100
         IpcBuf *b = out_buf(req, 0);
-        if (b) {
+        if (b && b->size >= 0x100) {
             uint8_t *v = (uint8_t *)(uintptr_t)b->addr;
             memset(v, 0, 0x100);
             v[0] = 8; v[1] = 1; v[2] = 0; v[4] = 8; v[5] = 1; v[6] = 0;  // 8.1.0

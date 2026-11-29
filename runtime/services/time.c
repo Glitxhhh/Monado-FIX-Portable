@@ -87,9 +87,13 @@ static void timezone_service(Service *s, IpcReq *req, IpcResp *resp) {
     (void)s;
     switch (req->cmd) {
     case 0: memcpy(resp->data, "UTC", 4); resp_size(resp, 0x24); break;  // GetDeviceLocationName
-    case 100: to_calendar(IN(int64_t, 0), resp, 1); break;  // ToCalendarTime(rule buffer)
-    case 101: to_calendar(IN(int64_t, 0), resp, 0); break;  // ToCalendarTimeWithMyRule
+    case 100:  // ToCalendarTime(rule buffer)
+    case 101:  // ToCalendarTimeWithMyRule
+        if (!req_has_data(req, 8)) { resp->result = IPC_RESULT_INVALID_REQUEST; break; }
+        to_calendar(IN(int64_t, 0), resp, req->cmd == 100);
+        break;
     case 201: {  // ToPosixTimeWithMyRule -> count + buffer of posix times
+        if (!req_has_data(req, 7)) { resp->result = IPC_RESULT_INVALID_REQUEST; break; }
         const uint8_t *in = req->data;
         struct tm tm = {0};
         tm.tm_year = *(uint16_t *)in - 1900; tm.tm_mon = in[2] - 1; tm.tm_mday = in[3];

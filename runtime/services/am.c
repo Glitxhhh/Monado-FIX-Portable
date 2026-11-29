@@ -105,18 +105,22 @@ static void storage_accessor(Service *s, IpcReq *req, IpcResp *resp) {
     switch (req->cmd) {
     case 0: OUT(int64_t, 0) = (int64_t)st->size; resp_size(resp, 8); break;  // GetSize
     case 10: {  // Write(offset, A)
+        if (!req_has_data(req, 8)) { resp->result = IPC_RESULT_INVALID_REQUEST; break; }
         int64_t off = IN(int64_t, 0);
         IpcBuf *a = in_buf(req, 0);
+        if (!a || off < 0 || (uint64_t)off > st->size) { resp->result = IPC_RESULT_INVALID_REQUEST; break; }
         uint64_t n = a->size;
-        if ((uint64_t)off + n > st->size) n = st->size - (uint64_t)off;
+        if (n > st->size - (uint64_t)off) n = st->size - (uint64_t)off;
         memcpy(st->data + off, (void *)(uintptr_t)a->addr, n);
         break;
     }
     case 11: {  // Read(offset, B)
+        if (!req_has_data(req, 8)) { resp->result = IPC_RESULT_INVALID_REQUEST; break; }
         int64_t off = IN(int64_t, 0);
         IpcBuf *b = out_buf(req, 0);
+        if (!b || off < 0 || (uint64_t)off > st->size) { resp->result = IPC_RESULT_INVALID_REQUEST; break; }
         uint64_t n = b->size;
-        if ((uint64_t)off + n > st->size) n = st->size - (uint64_t)off;
+        if (n > st->size - (uint64_t)off) n = st->size - (uint64_t)off;
         memcpy((void *)(uintptr_t)b->addr, st->data + off, n);
         break;
     }
@@ -143,6 +147,7 @@ static void application_functions(Service *s, IpcReq *req, IpcResp *resp) {
     (void)s;
     switch (req->cmd) {
     case 1:  // PopLaunchParameter(kind)
+        if (!req_has_data(req, 4)) { resp->result = IPC_RESULT_INVALID_REQUEST; break; }
         if (IN(uint32_t, 0) == 2 && !preselected_popped) {  // PreselectedUser
             uint8_t p[0x88] = {0};
             *(uint32_t *)p = 0xC79497CA;

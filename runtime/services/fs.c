@@ -358,6 +358,7 @@ static void storage(Service *s, IpcReq *req, IpcResp *resp) {
     Storage *st = s->state;
     switch (req->cmd) {
     case 0: {  // Read(offset, size) -> B buffer
+        if (!req_has_data(req, 16)) { resp->result = IPC_RESULT_INVALID_REQUEST; break; }
         uint64_t off = IN(uint64_t, 0), size = IN(uint64_t, 8);
         IpcBuf *b = out_buf(req, 0);
         if (!b) { resp->result = MAKE_RESULT(2, 6001); break; }
@@ -468,8 +469,10 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
     HostFile *f = s->state;
     switch (req->cmd) {
     case 0: {  // Read(option, offset, size) -> B
+        if (!req_has_data(req, 24)) { resp->result = IPC_RESULT_INVALID_REQUEST; break; }
         int64_t off = IN(int64_t, 8), size = IN(int64_t, 16);
         IpcBuf *b = out_buf(req, 0);
+        if (!b) { resp->result = MAKE_RESULT(2, 6001); break; }
         if ((uint64_t)size > b->size) size = (int64_t)b->size;
         plat_will_write(b->addr, (uint64_t)size);
         ssize_t n = pread(f->fd, (void *)(uintptr_t)b->addr, (size_t)size, off);
@@ -488,6 +491,7 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
         break;
     }
     case 1: {  // Write(option, offset, size) <- A
+        if (!req_has_data(req, 24)) { resp->result = IPC_RESULT_INVALID_REQUEST; break; }
         int64_t off = IN(int64_t, 8), size = IN(int64_t, 16);
         IpcBuf *a = in_buf(req, 0);
         if (f->save && a)
@@ -515,6 +519,7 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
         if (fsync_retry(f->fd)) resp->result = errno_result();
         break;
     case 3:
+        if (!req_has_data(req, 8)) { resp->result = IPC_RESULT_INVALID_REQUEST; break; }
         if (journal_touch(f->journal)) { resp->result = errno_result(); break; }
         if (ftruncate(f->fd, IN(int64_t, 0))) resp->result = errno_result();
         break;
@@ -534,11 +539,17 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
 // game version is deleted and created again at the current size).
 static void file_close(Service *s) {
     HostFile *f = s->state;
-    if (f && f->fd >= 0) { close(f->fd); f->fd = -1; }
+    if (!f) return;
+    if (f->fd >= 0) close(f->fd);
+    free(f);
+    s->state = NULL;
 }
 static void directory_close(Service *s) {
     HostDir *d = s->state;
-    if (d && d->d) { xcde_closedir(d->d); d->d = NULL; }
+    if (!d) return;
+    if (d->d) xcde_closedir(d->d);
+    free(d);
+    s->state = NULL;
 }
 
 static void directory(Service *s, IpcReq *req, IpcResp *resp) {
@@ -546,6 +557,7 @@ static void directory(Service *s, IpcReq *req, IpcResp *resp) {
     switch (req->cmd) {
     case 0: {  // Read -> B buffer of 0x310-byte entries
         IpcBuf *b = out_buf(req, 0);
+        if (!b) { resp->result = MAKE_RESULT(2, 6001); break; }
         uint8_t *out = (uint8_t *)(uintptr_t)b->addr;
         int64_t max = (int64_t)(b->size / 0x310), n = 0;
         XcdeDirent *e;
@@ -807,6 +819,7 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
     }
     switch (req->cmd) {
     case 0: {  // CreateFile(option, size)
+        if (!req_has_data(req, 16)) { resp->result = IPC_RESULT_INVALID_REQUEST; break; }
         int fd = xcde_utf8_open(p, O_CREAT | O_EXCL | O_RDWR, 0644);
         if (fd < 0) { resp->result = errno_result(); break; }
         if (ftruncate(fd, IN(int64_t, 8))) resp->result = errno_result();
@@ -833,6 +846,7 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
         break;
     }
     case 8: {  // OpenFile(mode)
+        if (!req_has_data(req, 4)) { resp->result = IPC_RESULT_INVALID_REQUEST; break; }
         uint32_t mode = IN(uint32_t, 0);
         int fd = xcde_utf8_open(p, (mode & 2) ? O_RDWR : O_RDONLY, 0644);
         if (fd < 0) {
@@ -854,6 +868,7 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
         break;
     }
     case 9: {  // OpenDirectory(mode)
+        if (!req_has_data(req, 4)) { resp->result = IPC_RESULT_INVALID_REQUEST; break; }
         XcdeDir *d = xcde_opendir(p);
         if (!d) { resp->result = errno_result(); break; }
         HostDir *hd = calloc(1, sizeof *hd);
@@ -912,6 +927,7 @@ SERVICE("fsp-srv", fsp_srv) {
     case 18: ipc_return_object(resp, open_host_fs("sdcard")); break;
     case 22: break;  // CreateSaveDataFileSystem
     case 51: case 53: {  // OpenSaveDataFileSystem(space, attribute)
+        if (!req_has_data(req, 0x21)) { resp->result = IPC_RESULT_INVALID_REQUEST; break; }
         uint8_t type = IN(uint8_t, 0x8 + 0x18);  // attribute.type
         char sub[64];
         snprintf(sub, sizeof sub, "save_%u", type);
@@ -920,7 +936,8 @@ SERVICE("fsp-srv", fsp_srv) {
     }
     case 200: ipc_return_object(resp, open_romfs_storage()); break;  // OpenDataStorageByCurrentProcess
     case 202:  // OpenDataStorageByDataId (system data archives)
-        LOG("[fs] OpenDataStorageByDataId %llx (not available)\n", IN(uint64_t, 8));
+        if (!req_has_data(req, 16)) { resp->result = IPC_RESULT_INVALID_REQUEST; break; }
+        LOG("[fs] OpenDataStorageByDataId %llx (not available)\n", (unsigned long long)IN(uint64_t, 8));
         resp->result = MAKE_RESULT(2, 1001);
         break;
     case 1005: OUT(uint32_t, 0) = 0; resp_size(resp, 4); break;  // GetGlobalAccessLogMode

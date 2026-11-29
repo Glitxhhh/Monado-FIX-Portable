@@ -45,7 +45,11 @@ SERVICE("acc:u0", acc_u0) {
     (void)s;
     switch (req->cmd) {
     case 0: OUT(int32_t, 0) = 1; resp_size(resp, 4); break;  // GetUserCount
-    case 1: OUT(uint8_t, 0) = !memcmp(req->data, g_user_id, 16); resp_size(resp, 1); break;
+    case 1:
+        if (!req_has_data(req, 16)) { resp->result = IPC_RESULT_INVALID_REQUEST; break; }
+        OUT(uint8_t, 0) = !memcmp(req->data, g_user_id, 16);
+        resp_size(resp, 1);
+        break;
     case 2: case 3: case 141: write_uid_list(req); break;  // ListAllUsers / ListOpenUsers / ListQualifiedUsers
     case 4: case 51: memcpy(resp->data, g_user_id, 16); resp_size(resp, 16); break;  // GetLastOpenedUser
     case 5: ipc_return_object(resp, service_new("IProfile", profile, NULL)); break;

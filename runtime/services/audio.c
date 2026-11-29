@@ -1122,11 +1122,13 @@ static void audio_device(Service *s, IpcReq *req, IpcResp *resp) {
 
 typedef struct AudioOut AudioOut;
 static void audio_track(Renderer *r, AudioOut *a);
+static void renderer_close(Service *s);
 
 SERVICE("audren:u", audren_u) {
     (void)s;
     switch (req->cmd) {
     case 0: {  // OpenAudioRenderer(params, work size, aruid, pid, transfer mem, process)
+        if (!req_has_data(req, 52)) { resp->result = IPC_RESULT_INVALID_REQUEST; break; }
         Renderer *r = calloc(1, sizeof *r);
         const uint32_t *p = (const uint32_t *)req->data;
         r->sample_rate = p[0]; r->sample_count = p[1]; r->mix_buffers = p[2]; r->submixes = p[3];
@@ -1149,7 +1151,9 @@ SERVICE("audren:u", audren_u) {
         audio_track(r, NULL);
         LOG("[audren] renderer %u Hz, %u ch, %u samples/frame, %u voices, %u mixes, %u mix buffers, %u splitters, %u effects\n",
             r->sample_rate, r->out_channels, r->sample_count, r->voices, r->nmix, r->mix_buffers, r->splitters, r->effects);
-        ipc_return_object(resp, service_new("IAudioRenderer", audio_renderer, r));
+        Service *svc = service_new("IAudioRenderer", audio_renderer, r);
+        svc->on_close = renderer_close;
+        ipc_return_object(resp, svc);
         break;
     }
     case 1: OUT(uint64_t, 0) = 0x1000000; resp_size(resp, 8); break;  // GetWorkBufferSize: 16 MB
@@ -1209,10 +1213,35 @@ static void audout_free(AudioOut *a) {
     free(a);
 }
 
+static void renderer_free(Renderer *r) {
+    r->quit = true;
+    pthread_join(r->thread, NULL);
+    if (r->stream) SDL_DestroyAudioStream(r->stream);
+    if (r->wav) { wav_header(r->wav, r->sample_rate, r->out_channels ? r->out_channels : 2, r->wav_bytes); fclose(r->wav); }
+    for (uint32_t m = 0; m < r->nmix; m++) free(r->mix[m].buf);
+    free(r->voice), free(r->chres), free(r->chst), free(r->mix), free(r->fx);  // (reverb delay lines leak)
+    free(r);
+}
+
+// The game can close its IAudioRenderer; otherwise the renderer thread and output stream would run forever.
+static void renderer_close(Service *s) {
+    Renderer *r = s->state;
+    if (!r) return;
+    bool mine = false;
+    pthread_mutex_lock(&g_track_lock);
+    for (int i = 0; i < 8; i++) if (g_rens[i] == r) { g_rens[i] = NULL; mine = true; }
+    pthread_mutex_unlock(&g_track_lock);
+    if (!mine) return;  // (a reboot already closed it)
+    s->state = NULL;
+    renderer_free(r);
+    LOG("[audren] renderer closed\n");
+}
+
 // The game closes its IAudioOut after every movie (the title's attract loop opens one per showing): stop the
 // thread and the output stream then, or each showing leaves both running and fills g_outs.
 static void audout_close(Service *s) {
     AudioOut *a = s->state;
+    if (!a) return;
     bool mine = false;
     pthread_mutex_lock(&g_track_lock);
     for (int i = 0; i < 8; i++) if (g_outs[i] == a) { g_outs[i] = NULL; mine = true; }
@@ -1228,14 +1257,8 @@ RT_ON_RESET(audio_reset) {
     for (int i = 0; i < 8; i++) {
         Renderer *r = g_rens[i];
         if (r) {
-            r->quit = true;
-            pthread_join(r->thread, NULL);
-            if (r->stream) SDL_DestroyAudioStream(r->stream);
-            if (r->wav) { wav_header(r->wav, r->sample_rate, r->out_channels ? r->out_channels : 2, r->wav_bytes); fclose(r->wav); }
-            for (uint32_t m = 0; m < r->nmix; m++) free(r->mix[m].buf);
-            free(r->voice), free(r->chres), free(r->chst), free(r->mix), free(r->fx);  // (reverb delay lines leak)
-            free(r);
             g_rens[i] = NULL;
+            renderer_free(r);
             n++;
         }
         if (g_outs[i]) { audout_free(g_outs[i]); g_outs[i] = NULL; n++; }
@@ -1423,6 +1446,7 @@ static void audio_out(Service *s, IpcReq *req, IpcResp *resp) {
     case 1: a->state = 0; if (kernel_det()) audout_det_kick(a); break;  // Start
     case 2: a->state = 1; break;                                      // Stop
     case 3: case 7: {  // AppendAudioOutBuffer(tag) <- AudioOutBuffer {next, samples, capacity, size, offset}
+        if (!req_has_data(req, 8)) { resp->result = IPC_RESULT_INVALID_REQUEST; break; }
         IpcBuf *b = in_buf(req, 0);
         uint64_t tag = IN(uint64_t, 0);
         uint64_t size = b && b->size >= 0x28 ? ((uint64_t *)(uintptr_t)b->addr)[3] : 0;
@@ -1488,6 +1512,7 @@ SERVICE("audout:u", audout_u) {
         break;
     }
     case 1: case 3: {  // OpenAudioOut(rate, channels, aruid, name) -> rate, channels, format, state + IAudioOut
+        if (!req_has_data(req, 6)) { resp->result = IPC_RESULT_INVALID_REQUEST; break; }
         AudioOut *a = calloc(1, sizeof *a);
         uint32_t active_ch = (uint32_t)audio_active_channels();  // [XCDE] 2 (stereo) or 6 (5.1)
         uint32_t req_ch = IN(uint16_t, 4);
