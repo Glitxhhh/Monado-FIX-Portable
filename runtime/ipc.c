@@ -6,6 +6,9 @@
 #include "hle.h"
 #include "ipc.h"
 
+#define IPC_CMD_BUF_SIZE 0x100   // HIPC command buffer at tpidrro (first half of a thread's TLS slot)
+#define IPC_BAD_MESSAGE 0xE401   // malformed HIPC: same result the guest sees for a bad handle
+
 #ifdef __APPLE__
 extern const ServiceDef __start_services[] __asm__("section$start$__DATA$__services");
 extern const ServiceDef __stop_services[] __asm__("section$end$__DATA$__services");
@@ -43,7 +46,14 @@ Service *service_lookup(const char *name) {
     return service_new(name, stub_handler, NULL);
 }
 
-void ipc_return_object(IpcResp *resp, Service *s) { resp->objects[resp->nobjects++] = s; }
+void ipc_return_object(IpcResp *resp, Service *s) {
+    if (!s) return;
+    if (resp->nobjects >= IPC_MAX_OBJECTS) {  // CMIF carries at most 8 objects per message
+        LOG("[ipc] too many returned objects, dropping '%s'\n", s->name);
+        return;
+    }
+    resp->objects[resp->nobjects++] = s;
+}
 
 static uint32_t session_new(Service *s) {
     KSession *k = calloc(1, sizeof *k);
@@ -100,12 +110,21 @@ int ipc_handle_request(Cpu *c, uint32_t handle) {
     int nx = (msg[0] >> 16) & 0xF, na = (msg[0] >> 20) & 0xF, nb = (msg[0] >> 24) & 0xF;
     uint32_t raw_words = msg[1] & 0x3FF;
     uint32_t cflags = (msg[1] >> 10) & 0xF;
+    if (nx > IPC_MAX_DESCRIPTORS || na > IPC_MAX_DESCRIPTORS || nb > IPC_MAX_DESCRIPTORS) {
+        LOG("[ipc] bad descriptor counts x%d a%d b%d\n", nx, na, nb);
+        return IPC_BAD_MESSAGE;
+    }
     uint32_t *p = msg + 2;
     if (msg[1] & 0x80000000u) {
         uint32_t hd = *p++;
         if (hd & 1) { req.pid = p[0] | ((uint64_t)p[1] << 32); p += 2; }
-        req.ncopy = (hd >> 1) & 0xF;
-        req.nmove = (hd >> 5) & 0xF;
+        int ncopy = (hd >> 1) & 0xF, nmove = (hd >> 5) & 0xF;
+        if (ncopy > IPC_MAX_HANDLES || nmove > IPC_MAX_HANDLES) {
+            LOG("[ipc] bad handle counts copy%d move%d\n", ncopy, nmove);
+            return IPC_BAD_MESSAGE;
+        }
+        req.ncopy = ncopy;
+        req.nmove = nmove;
         for (int i = 0; i < req.ncopy; i++) req.copy_handles[i] = *p++;
         for (int i = 0; i < req.nmove; i++) req.move_handles[i] = *p++;
     }
@@ -130,6 +149,10 @@ int ipc_handle_request(Cpu *c, uint32_t handle) {
     if (cflags >= 2) {
         uint32_t *cdesc = raw + raw_words;
         int ncd = cflags == 2 ? 1 : (int)cflags - 2;
+        if (ncd > IPC_MAX_DESCRIPTORS) {
+            LOG("[ipc] bad C descriptor count %d\n", ncd);
+            return IPC_BAD_MESSAGE;
+        }
         for (int i = 0; i < ncd; i++) {
             req.c[i].addr = cdesc[2 * i] | ((uint64_t)(cdesc[2 * i + 1] & 0xFFFF) << 32);
             req.c[i].size = cdesc[2 * i + 1] >> 16;
@@ -152,12 +175,22 @@ int ipc_handle_request(Cpu *c, uint32_t handle) {
             uint16_t dsize = *(uint16_t *)(payload + 2);
             req.domain_obj = *(uint32_t *)(payload + 4);
             if (dcmd == 2) {  // close object
-                if (req.domain_obj < 256) {
+                if (req.domain_obj < IPC_DOMAIN_SLOTS) {
                     Service *o = sess->domain->objs[req.domain_obj];
                     sess->domain->objs[req.domain_obj] = NULL;
                     service_release(o);
                 }
                 goto write_response;
+            }
+            if (nin > IPC_MAX_OBJECTS) {
+                LOG("[ipc] domain message with %u input objects\n", (unsigned)nin);
+                return IPC_BAD_MESSAGE;
+            }
+            size_t need = (size_t)((uint8_t *)aligned - (uint8_t *)raw) + 16 + dsize + 4u * nin;
+            if (need > raw_words * 4u) {  // the object ids must be inside the declared raw data
+                LOG("[ipc] domain message overruns raw data (data %u objects %u raw %u)\n", (unsigned)dsize, (unsigned)nin,
+                    raw_words);
+                return IPC_BAD_MESSAGE;
             }
             req.ndomain_in = nin;
             for (int i = 0; i < nin; i++) req.domain_in_objs[i] = *(uint32_t *)(payload + 16 + dsize + 4 * i);
@@ -173,7 +206,7 @@ int ipc_handle_request(Cpu *c, uint32_t handle) {
         req.data_size = raw_words * 4 > 32 ? raw_words * 4 - 32 : 0;
         Service *target = sess->svc;
         if (sess->domain) {
-            target = req.domain_obj < 256 ? sess->domain->objs[req.domain_obj] : NULL;
+            target = req.domain_obj < IPC_DOMAIN_SLOTS ? sess->domain->objs[req.domain_obj] : NULL;
             if (!target) { LOG("[ipc] domain object %u missing\n", req.domain_obj); return 0xE401; }
         }
         if (diag_usage_on()) diag_use("ipc", "%s cmd %u", target->name, req.cmd);  // [XCDE] T034
@@ -189,6 +222,7 @@ int ipc_handle_request(Cpu *c, uint32_t handle) {
             *(uint32_t *)resp.data = 1;
             break;
         case 2: case 4: {  // CloneCurrentObject(Ex)
+            if (resp.nmove >= IPC_MAX_HANDLES) break;
             uint32_t h = session_new(sess->svc);
             ((KSession *)handle_get(h))->domain = sess->domain;
             resp.move_handles[resp.nmove++] = h;
@@ -207,34 +241,56 @@ int ipc_handle_request(Cpu *c, uint32_t handle) {
 
 write_response:;
     // returned objects: domain objects or new sessions
-    uint32_t domain_out[8];
+    uint32_t domain_out[IPC_MAX_OBJECTS];
     int ndomain_out = 0;
-    for (int i = 0; i < resp.nobjects; i++) {
+    int nobjects = resp.nobjects < IPC_MAX_OBJECTS ? resp.nobjects : IPC_MAX_OBJECTS;
+    for (int i = 0; i < nobjects; i++) {
         if (dom) {
             int id = 1;
-            while (id < 256 && sess->domain->objs[id]) id++;
+            while (id < IPC_DOMAIN_SLOTS && sess->domain->objs[id]) id++;
+            if (id >= IPC_DOMAIN_SLOTS) {  // 256 live objects: no slot for this one
+                LOG("[ipc] domain table full, dropping '%s'\n", resp.objects[i]->name);
+                continue;
+            }
             sess->domain->objs[id] = resp.objects[i];
             resp.objects[i]->refs++;
             domain_out[ndomain_out++] = id;
         } else {
+            if (resp.nmove >= IPC_MAX_HANDLES) {  // (a handler must not return this many)
+                LOG("[ipc] too many move handles, dropping '%s'\n", resp.objects[i]->name);
+                continue;
+            }
             resp.move_handles[resp.nmove++] = session_new(resp.objects[i]);
         }
     }
-    memset(msg, 0, 0x100);
+
+    int ncopy = resp.ncopy < IPC_MAX_HANDLES ? resp.ncopy : IPC_MAX_HANDLES;
+    int nmove = resp.nmove < IPC_MAX_HANDLES ? resp.nmove : IPC_MAX_HANDLES;
+    int has_handles = ncopy || nmove;
+    memset(msg, 0, IPC_CMD_BUF_SIZE);
     uint32_t *w = msg;
-    int has_handles = resp.ncopy || resp.nmove;
+    uint32_t *q = w + 2;
+    if (has_handles) {
+        *q++ = ((uint32_t)ncopy << 1) | ((uint32_t)nmove << 5);
+        for (int i = 0; i < ncopy; i++) *q++ = resp.copy_handles[i];
+        for (int i = 0; i < nmove; i++) *q++ = resp.move_handles[i];
+    }
+    uint32_t *out = (uint32_t *)(((uintptr_t)q + 15) & ~(uintptr_t)15);
+    // SFCO header + data (and the domain object ids after it) must fit the guest command buffer.
+    size_t off = (size_t)((uint8_t *)out - (uint8_t *)msg) + 16;  // + SFCO header
+    if (dom) off += 16;                                          // + domain reply header
+    size_t ids = dom ? 4 * (size_t)ndomain_out : 0;
+    size_t avail = off + ids < IPC_CMD_BUF_SIZE ? IPC_CMD_BUF_SIZE - off - ids : 0;
+    avail &= ~(size_t)3;
+    if (resp.data_size > avail) {
+        LOG("[ipc] response data %u -> %u (command buffer full)\n", resp.data_size, (unsigned)avail);
+        resp.data_size = (uint32_t)avail;
+    }
     uint32_t payload_words = 4 + (resp.data_size + 3) / 4;   // SFCO header + data
     if (dom) payload_words += 4 + ndomain_out;
     uint32_t raw_size = payload_words + 4;  // + alignment padding
     w[0] = 0;  // type 0 response
     w[1] = raw_size | (has_handles ? 0x80000000u : 0);
-    uint32_t *q = w + 2;
-    if (has_handles) {
-        *q++ = (resp.ncopy << 1) | (resp.nmove << 5);
-        for (int i = 0; i < resp.ncopy; i++) *q++ = resp.copy_handles[i];
-        for (int i = 0; i < resp.nmove; i++) *q++ = resp.move_handles[i];
-    }
-    uint32_t *out = (uint32_t *)(((uintptr_t)q + 15) & ~(uintptr_t)15);
     if (dom) {
         out[0] = ndomain_out;
         out += 4;

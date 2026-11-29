@@ -6,18 +6,27 @@ typedef struct {
     uint64_t addr, size;
 } IpcBuf;
 
+// HIPC encodes the X/A/B/C descriptor counts and the copy/move handle counts in 4-bit
+// fields (0-15 per message); CMIF allows at most 8 objects in a domain message. The
+// parsers check every count before writing, and the arrays are sized for the protocol
+// maximum so a valid message is never truncated.
+#define IPC_MAX_DESCRIPTORS 15  // 4-bit count: 0-15
+#define IPC_MAX_HANDLES 15      // 4-bit count: 0-15
+#define IPC_MAX_OBJECTS 8       // CMIF domain message limit
+#define IPC_DOMAIN_SLOTS 256    // u32 object id in a domain message
+
 typedef struct IpcReq {
     uint32_t type;      // 4 = request, 5 = control, 2 = close, 6/7 = with context
     uint32_t cmd;
     const uint8_t *data;  // payload after the SFCI header
     uint32_t data_size;
     uint64_t pid;
-    uint32_t copy_handles[8], move_handles[8];
+    uint32_t copy_handles[IPC_MAX_HANDLES], move_handles[IPC_MAX_HANDLES];
     int ncopy, nmove;
-    IpcBuf x[8], a[8], b[8], c[8];
+    IpcBuf x[IPC_MAX_DESCRIPTORS], a[IPC_MAX_DESCRIPTORS], b[IPC_MAX_DESCRIPTORS], c[IPC_MAX_DESCRIPTORS];
     int nx, na, nb, nc;
     uint32_t domain_obj;  // 0 if not a domain message
-    uint32_t domain_in_objs[8];
+    uint32_t domain_in_objs[IPC_MAX_OBJECTS];
     int ndomain_in;
 } IpcReq;
 
@@ -27,9 +36,9 @@ typedef struct IpcResp {
     uint32_t result;
     uint8_t data[0x200];
     uint32_t data_size;
-    uint32_t copy_handles[8], move_handles[8];
+    uint32_t copy_handles[IPC_MAX_HANDLES], move_handles[IPC_MAX_HANDLES];
     int ncopy, nmove;
-    Service *objects[8];  // new service objects to return (move handle or domain object)
+    Service *objects[IPC_MAX_OBJECTS];  // new service objects to return (move handle or domain object)
     int nobjects;
 } IpcResp;
 
@@ -44,7 +53,7 @@ struct Service {
 };
 
 typedef struct {
-    Service *objs[256];
+    Service *objs[IPC_DOMAIN_SLOTS];
 } Domain;
 
 typedef struct {
@@ -56,7 +65,10 @@ typedef struct {
 // payload helpers
 #define IN(type, off) (*(const type *)(req->data + (off)))
 #define OUT(type, off) (*(type *)(resp->data + (off)))
-static inline void resp_size(IpcResp *resp, uint32_t n) { if (n > resp->data_size) resp->data_size = n; }
+static inline void resp_size(IpcResp *resp, uint32_t n) {
+    if (n > (uint32_t)sizeof resp->data) n = (uint32_t)sizeof resp->data;  // never let a handler claim more than the buffer
+    if (n > resp->data_size) resp->data_size = n;
+}
 
 // Buffers may be sent as a pair (auto-select): use whichever one is non-empty.
 static inline IpcBuf *out_buf(IpcReq *req, int i) {
