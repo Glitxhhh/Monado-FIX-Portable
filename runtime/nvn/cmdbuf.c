@@ -96,7 +96,11 @@ static bool overflow_chunk(NvnCmdBuf *cb, uint32_t need) {
 // Reserve a record. May call back into the guest for more memory, so callers snapshot their
 // arguments first.
 static CmdRec *rec(Cpu *c, NvnCmdBuf *cb, uint32_t op, uint32_t extra) {
-    uint32_t size = (uint32_t)((sizeof(CmdRec) + extra + 7) & ~7u);
+    // CmdRec.size is 32 bits: do the sum in 64 bits. A bogus size (0xFFFFFFFC) used to wrap to one
+    // header, and record_copy() then copied 4 GB into an 80-byte record.
+    uint64_t bytes = ((uint64_t)sizeof(CmdRec) + extra + 7) & ~7ull;
+    if (bytes > UINT32_MAX) FATAL("nvn: command record too large (op %u, %u extra bytes)\n", op, extra);
+    uint32_t size = (uint32_t)bytes;
     for (int tries = 0; !cb->mem || cb->used + size + JUMP_RESERVE > cb->size; tries++) {
         if (!cb->callback || tries == 2) {  // [CMD-OVERFLOW-FIX] no (more) guest memory: use a host chunk, die only if that fails too
             if (overflow_chunk(cb, size)) continue;

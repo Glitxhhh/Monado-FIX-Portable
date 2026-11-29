@@ -10272,7 +10272,8 @@ static void exec_list(uint64_t handle, int depth) {
             if (fence_flush < 0) fence_flush = getenv("LARECOMP_FENCE_FLUSH") ? 1 : 0;
             if (fence_flush) { flush_pending_clear(); renderer_flush(); }
             extern void nvn_sync_set_seq(uint64_t guest, uint64_t seq);
-            if (r->x[1]) nvn_sync_set_seq(r->x[1], renderer_fence_seq());
+            // record() keeps x1..x7 in r->x[0]..: the sync is x1 (r->x[0]), the condition x2 (r->x[1]).
+            if (r->x[0]) nvn_sync_set_seq(r->x[0], renderer_fence_seq());
             break;
         }
         case CMD_REPORT_COUNTER: {
@@ -10574,7 +10575,7 @@ static void scan_fences(uint64_t handle, uint64_t ticket, int depth) {
             for (uint64_t i = 0; i < r->x[0] && depth < 8; i++) scan_fences(h[i], ticket, depth + 1);
             break;
         }
-        case CMD_FENCE_SYNC: if (r->x[1]) nvn_sync_mark(r->x[1], ticket); break;
+        case CMD_FENCE_SYNC: if (r->x[0]) nvn_sync_mark(r->x[0], ticket); break;  // (sync: x1; the condition is x2)
         default: break;
         }
         p += r->size;
