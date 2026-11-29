@@ -188,7 +188,7 @@ static void test_file_write(void) {
     Service svc = {.name = "IFile", .state = &f};
     char payload[] = "xyz";
     uint8_t data[32] = {0};
-    IpcReq req = {.cmd = 1, .data = data};
+    IpcReq req = {.cmd = 1, .data = data, .data_size = sizeof data};
     IpcResp resp = {0};
     req.a[0] = (IpcBuf){(uint64_t)(uintptr_t)payload, sizeof payload - 1};
     req.na = 1;
