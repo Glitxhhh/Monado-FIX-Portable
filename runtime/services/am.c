@@ -107,17 +107,19 @@ static void storage_accessor(Service *s, IpcReq *req, IpcResp *resp) {
     case 10: {  // Write(offset, A)
         int64_t off = IN(int64_t, 0);
         IpcBuf *a = in_buf(req, 0);
+        if (!a || off < 0 || (uint64_t)off >= st->size) break;
         uint64_t n = a->size;
-        if ((uint64_t)off + n > st->size) n = st->size - (uint64_t)off;
-        memcpy(st->data + off, (void *)(uintptr_t)a->addr, n);
+        if (n > st->size - (uint64_t)off) n = st->size - (uint64_t)off;
+        if (n) memcpy(st->data + off, (void *)(uintptr_t)a->addr, n);
         break;
     }
     case 11: {  // Read(offset, B)
         int64_t off = IN(int64_t, 0);
         IpcBuf *b = out_buf(req, 0);
+        if (!b || off < 0 || (uint64_t)off >= st->size) break;
         uint64_t n = b->size;
-        if ((uint64_t)off + n > st->size) n = st->size - (uint64_t)off;
-        memcpy((void *)(uintptr_t)b->addr, st->data + off, n);
+        if (n > st->size - (uint64_t)off) n = st->size - (uint64_t)off;
+        if (n) memcpy((void *)(uintptr_t)b->addr, st->data + off, n);
         break;
     }
     default: diag_unimplemented("ipc", "[am] IStorageAccessor cmd %u", req->cmd);

@@ -66,6 +66,9 @@ build/test/test_romfs_cache.exe build/test
 # [XCDE] T037: atomic save writes and commits (short pwrite, ENOSPC / fsync failures, journal kept on a failed commit).
 $Z -O1 -w -Iruntime -o build/test/test_fs_commit.exe tests/native/test_fs_commit.c $M/lib/libwinpthread.dll.a
 build/test/test_fs_commit.exe
+# IStorageAccessor offset/descriptor bounds (negative, past the end, missing buffers).
+$Z -std=gnu11 -O1 -w -Iruntime -o build/test/test_am_storage.exe tests/native/test_am_storage.c $M/lib/libwinpthread.dll.a
+build/test/test_am_storage.exe
 
 # [XCDE] T266: middle-button stick click as a pulse, dropped with ZL held.
 $Z -std=c11 -Wall -Wextra -Werror -o build/test/test_stick_click.exe tests/native/test_stick_click.c

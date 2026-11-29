@@ -106,6 +106,8 @@ def main():
         'test_graphics_options': ['runtime/hle/graphics.c'],
         # [XCDE] T037: atomic save writes/commits; fs.c is included by the test.
         'test_fs_commit': ['-O1', str(sdk / 'lib/libwinpthread.dll.a')],
+        # IStorageAccessor bounds; am.c is included by the test.
+        'test_am_storage': ['-O1', str(sdk / 'lib/libwinpthread.dll.a')],
         # [XCDE] T282: the precompile signature. Its own source unit compiles with the macro instead of the header.
         'test_precompile_sig': ['runtime/nvn/vulkan/precompile_sig.c', '-DXCDE_SHADER_SIG="native"'],
     }
