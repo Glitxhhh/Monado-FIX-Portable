@@ -66,7 +66,8 @@ Cpu *kernel_current_cpu(void);
 
 // ---- ipc.c
 typedef struct Service Service;
-int ipc_handle_request(Cpu *c, uint32_t handle);
+#define IPC_CMD_BUF_SIZE 0x100  // HIPC command buffer at the start of a thread's TLS slot
+int ipc_handle_request(Cpu *c, uint32_t handle, uint32_t buf_size);
 uint32_t ipc_connect_named_port(const char *name);
 
 // ---- in-place reboot (main.c): switch seeds or go back to the start screen without leaving the process

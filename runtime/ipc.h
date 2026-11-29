@@ -8,12 +8,14 @@ typedef struct {
 
 // HIPC encodes the X/A/B/C descriptor counts and the copy/move handle counts in 4-bit
 // fields (0-15 per message); CMIF allows at most 8 objects in a domain message. The
-// parsers check every count before writing, and the arrays are sized for the protocol
-// maximum so a valid message is never truncated.
-#define IPC_MAX_DESCRIPTORS 15  // 4-bit count: 0-15
-#define IPC_MAX_HANDLES 15      // 4-bit count: 0-15
-#define IPC_MAX_OBJECTS 8       // CMIF domain message limit
-#define IPC_DOMAIN_SLOTS 256    // u32 object id in a domain message
+// parsers check the complete layout against the command buffer, and the arrays are sized
+// for the protocol maximum so a valid message is never truncated.
+#define IPC_MAX_DESCRIPTORS 15   // 4-bit count: 0-15
+#define IPC_MAX_HANDLES 15       // 4-bit count: 0-15
+#define IPC_MAX_OBJECTS 8        // CMIF domain message limit
+#define IPC_DOMAIN_SLOTS 256     // u32 object id in a domain message
+#define IPC_MAX_MESSAGE_SIZE 0x2000  // largest HIPC command buffer the HLE will parse/reply to
+#define IPC_RESULT_INVALID_REQUEST 0xE401  // malformed IPC message / invalid request layout
 
 typedef struct IpcReq {
     uint32_t type;      // 4 = request, 5 = control, 2 = close, 6/7 = with context
@@ -23,14 +25,16 @@ typedef struct IpcReq {
     uint64_t pid;
     uint32_t copy_handles[IPC_MAX_HANDLES], move_handles[IPC_MAX_HANDLES];
     int ncopy, nmove;
-    IpcBuf x[IPC_MAX_DESCRIPTORS], a[IPC_MAX_DESCRIPTORS], b[IPC_MAX_DESCRIPTORS], c[IPC_MAX_DESCRIPTORS];
-    int nx, na, nb, nc;
+    IpcBuf x[IPC_MAX_DESCRIPTORS], a[IPC_MAX_DESCRIPTORS], b[IPC_MAX_DESCRIPTORS], c[IPC_MAX_DESCRIPTORS],
+        w[IPC_MAX_DESCRIPTORS];
+    int nx, na, nb, nc, nw;
     uint32_t domain_obj;  // 0 if not a domain message
     uint32_t domain_in_objs[IPC_MAX_OBJECTS];
     int ndomain_in;
 } IpcReq;
 
 typedef struct Service Service;
+typedef struct Domain Domain;
 
 typedef struct IpcResp {
     uint32_t result;
@@ -40,6 +44,7 @@ typedef struct IpcResp {
     int ncopy, nmove;
     Service *objects[IPC_MAX_OBJECTS];  // new service objects to return (move handle or domain object)
     int nobjects;
+    Domain *object_domain;  // sessions for these objects share this domain (CloneCurrentObject)
 } IpcResp;
 
 typedef void (*ServiceHandler)(Service *s, IpcReq *req, IpcResp *resp);
@@ -52,9 +57,9 @@ struct Service {
     void (*on_close)(Service *s);  // optional: the last of them closed (stop threads, free state)
 };
 
-typedef struct {
+struct Domain {
     Service *objs[IPC_DOMAIN_SLOTS];
-} Domain;
+};
 
 typedef struct {
     KObject obj;
@@ -65,10 +70,9 @@ typedef struct {
 // payload helpers
 #define IN(type, off) (*(const type *)(req->data + (off)))
 #define OUT(type, off) (*(type *)(resp->data + (off)))
-static inline void resp_size(IpcResp *resp, uint32_t n) {
-    if (n > (uint32_t)sizeof resp->data) n = (uint32_t)sizeof resp->data;  // never let a handler claim more than the buffer
-    if (n > resp->data_size) resp->data_size = n;
-}
+static inline void resp_size(IpcResp *resp, uint32_t n) { if (n > resp->data_size) resp->data_size = n; }
+// Fixed-size command input: handlers use this before reading fields from req->data.
+static inline bool req_has_data(const IpcReq *req, uint32_t n) { return req->data_size >= n; }
 
 // Buffers may be sent as a pair (auto-select): use whichever one is non-empty.
 static inline IpcBuf *out_buf(IpcReq *req, int i) {

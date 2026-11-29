@@ -5,7 +5,7 @@
 #include "../../runtime/kernel.c"
 
 // ---- stubs for what kernel.c expects from the rest of the runtime
-int ipc_handle_request(Cpu *c, uint32_t handle) { (void)c; (void)handle; return 0; }
+int ipc_handle_request(Cpu *c, uint32_t handle, uint32_t buf_size) { (void)c; (void)handle; (void)buf_size; return 0; }
 void rt_dispatch(Cpu *c) { (void)c; }
 GuestFn dispatch_lookup(uint64_t addr) { (void)addr; return NULL; }
 Module g_modules[4]; int g_nmodules;
