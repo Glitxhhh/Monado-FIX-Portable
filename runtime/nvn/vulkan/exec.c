@@ -8949,6 +8949,7 @@ fast_draw_vtx:;
             for (uint32_t scanned = 0; nmdi < 256 && scanned < 1024; scanned++) {
                 if (q->size < sizeof *q || (q->size & 7) || q->size > 65536) break;
                 const void *qx = q->extra;
+                uint64_t qpay = q->size - sizeof *q;
                 if (q->op == CMD_DRAW_ELEMENTS) {
                     if (q->size != sizeof *q || (uint32_t)q->x[0] != mode || (uint32_t)q->x[1] != first_itype) break;
                     uint32_t qc = (uint32_t)q->x[2], qinst = (uint32_t)q->x[6], qbi = (uint32_t)q->x[5];
@@ -8968,34 +8969,34 @@ fast_draw_vtx:;
                 } else if (q->op == CMD_BIND_PROGRAM) {
                     if ((NvnProgram *)(uintptr_t)q->x[0] != st.program) break;
                 } else if (q->op == CMD_BIND_VERTEX_BUFFERS) {
-                    if (q->x[0] >= 16 || !q->x[1] || q->x[0] + q->x[1] > 16 ||
-                        q->size < sizeof *q + q->x[1] * 16 ||
+                    if (q->x[0] >= 16 || !q->x[1] || q->x[1] > 16 - q->x[0] ||
+                        qpay < q->x[1] * 16 ||
                         memcmp(&st.vbuf[q->x[0]], qx, q->x[1] * 16) != 0) break;
                 } else if (q->op == CMD_BIND_UNIFORM_BUFFERS) {
-                    if (q->x[0] >= 6 || q->x[1] >= 18 || !q->x[2] || q->x[1] + q->x[2] > 18 ||
-                        q->size < sizeof *q + q->x[2] * 16 ||
+                    if (q->x[0] >= 6 || q->x[1] >= 18 || !q->x[2] || q->x[2] > 18 - q->x[1] ||
+                        qpay < q->x[2] * 16 ||
                         memcmp(&st.ubuf[q->x[0]][q->x[1]], qx, q->x[2] * 16) != 0) break;
                 } else if (q->op == CMD_BIND_VERTEX_STREAM) {
-                    if ((int)q->x[0] != st.nstream || q->size < sizeof *q + (size_t)st.nstream * 8 ||
+                    if ((int)q->x[0] != st.nstream || qpay < (size_t)st.nstream * 8 ||
                         (st.nstream && memcmp(st.stream, qx, (size_t)st.nstream * 8) != 0)) break;
                 } else if (q->op == CMD_BIND_VERTEX_ATTRIB) {
-                    if ((int)q->x[0] != st.nattrib || q->size < sizeof *q + (size_t)st.nattrib * 4 ||
+                    if ((int)q->x[0] != st.nattrib || qpay < (size_t)st.nattrib * 4 ||
                         (st.nattrib && memcmp(st.attrib, qx, (size_t)st.nattrib * 4) != 0)) break;
                 } else if (q->op == CMD_BIND_DEPTH_STENCIL) {
-                    if (q->size < sizeof *q + 8 || memcmp(st.ds, qx, 8) != 0) break;
+                    if (qpay < 8 || memcmp(st.ds, qx, 8) != 0) break;
                 } else if (q->op == CMD_BIND_POLYGON) {
-                    if (q->size < sizeof *q + 4 || memcmp(st.poly, qx, 4) != 0) break;
+                    if (qpay < 4 || memcmp(st.poly, qx, 4) != 0) break;
                 } else if (q->op == CMD_BIND_COLOR) {
-                    if (q->size < sizeof *q + 4 || memcmp(st.color_state, qx, 4) != 0) break;
+                    if (qpay < 4 || memcmp(st.color_state, qx, 4) != 0) break;
                 } else if (q->op == CMD_BIND_CHANNEL_MASK) {
-                    if (q->size < sizeof *q + 4 || memcmp(&st.channel_mask, qx, 4) != 0) break;
+                    if (qpay < 4 || memcmp(&st.channel_mask, qx, 4) != 0) break;
                 } else if (q->op == CMD_BIND_BLEND) {
-                    if (q->size < sizeof *q + 8 || memcmp(st.blend[((const uint8_t *)qx)[0] & 7], qx, 8) != 0) break;
+                    if (qpay < 8 || memcmp(st.blend[((const uint8_t *)qx)[0] & 7], qx, 8) != 0) break;
                 } else if (q->op == CMD_SET_VIEWPORTS) {
-                    if (q->x[0] != 0 || q->x[1] != 1 || q->size < sizeof *q + 16 ||
+                    if (q->x[0] != 0 || q->x[1] != 1 || qpay < 16 ||
                         memcmp(st.viewport[0], qx, 16) != 0) break;
                 } else if (q->op == CMD_SET_SCISSORS) {
-                    if (q->x[0] != 0 || q->x[1] != 1 || q->size < sizeof *q + 16 ||
+                    if (q->x[0] != 0 || q->x[1] != 1 || qpay < 16 ||
                         memcmp(st.scissor[0], qx, 16) != 0) break;
                 } else {
                     break;
@@ -9728,6 +9729,16 @@ static VkCliffBatch cliff_batch_try(CmdRec *r, Prog *pr) {
     return batch;
 }
 
+// A list in guest command memory can be rewritten by the game: never read more payload than the
+// record header declares, whatever a count or length argument says.
+static inline uint64_t rec_payload(const CmdRec *r) {
+    return r->size >= sizeof(CmdRec) ? r->size - sizeof(CmdRec) : 0;
+}
+static inline uint64_t rec_items(const CmdRec *r, uint64_t count, uint64_t elem) {
+    uint64_t max = rec_payload(r) / elem;
+    return count < max ? count : max;
+}
+
 static void exec_list(uint64_t handle, int depth) {
     // [XCDE] XCDE_SKIP_GPU_UNTIL=<frame>: hoist out of the per-command loop.
     static uint64_t until = ~0ull - 1;
@@ -9756,7 +9767,8 @@ static void exec_list(uint64_t handle, int depth) {
         case CMD_JUMP: p = r->x[0]; continue;
         case CMD_CALL: {
             const uint64_t *h = x;
-            for (uint64_t i = 0; i < r->x[0] && depth < 8; i++) exec_list(h[i], depth + 1);
+            uint64_t n = rec_items(r, r->x[0], sizeof *h);
+            for (uint64_t i = 0; i < n && depth < 8; i++) exec_list(h[i], depth + 1);
             break;
         }
         case CMD_BIND_PROGRAM: {
@@ -9811,7 +9823,8 @@ static void exec_list(uint64_t handle, int depth) {
             break;
         }
         case CMD_BIND_VERTEX_ATTRIB: {
-            int na = (int)r->x[0] > 32 ? 32 : (int)r->x[0];
+            uint64_t n = rec_items(r, r->x[0], 4);
+            int na = n > 32 ? 32 : (int)n;
             bool chg = st.nattrib != na || (na && memcmp(st.attrib, x, (size_t)na * 4) != 0);
             if (__builtin_expect(bc_on(), 0)) bc_note_cmd(!chg);
             if (chg) {
@@ -9823,7 +9836,8 @@ static void exec_list(uint64_t handle, int depth) {
             break;
         }
         case CMD_BIND_VERTEX_STREAM: {
-            int ns = (int)r->x[0] > 16 ? 16 : (int)r->x[0];
+            uint64_t n = rec_items(r, r->x[0], 8);
+            int ns = n > 16 ? 16 : (int)n;
             bool chg = st.nstream != ns || (ns && memcmp(st.stream, x, (size_t)ns * 8) != 0);
             if (__builtin_expect(bc_on(), 0)) bc_note_cmd(!chg);
             if (chg) {
@@ -9835,7 +9849,7 @@ static void exec_list(uint64_t handle, int depth) {
         }
         case CMD_BIND_VERTEX_BUFFERS:
             if (r->x[0] < 16 && r->x[1]) {
-                uint64_t cnt = r->x[1];
+                uint64_t cnt = rec_items(r, r->x[1], 16);
                 if (__builtin_expect(bc_on(), 0)) {
                     uint64_t c2 = r->x[0] + cnt > 16 ? 16 - r->x[0] : cnt;
                     bc_note_cmd(memcmp(&st.vbuf[r->x[0]], x, c2 * 16) == 0);
@@ -9849,7 +9863,7 @@ static void exec_list(uint64_t handle, int depth) {
             break;
         case CMD_BIND_UNIFORM_BUFFERS:
             if (r->x[0] < 6 && r->x[1] < 18 && r->x[2]) {
-                uint64_t cnt = r->x[2];
+                uint64_t cnt = rec_items(r, r->x[2], 16);
                 if (__builtin_expect(bc_on(), 0)) {
                     uint64_t c2 = r->x[1] + cnt > 18 ? 18 - r->x[1] : cnt;
                     bc_note_cmd(memcmp(&st.ubuf[r->x[0]][r->x[1]], x, c2 * 16) == 0);
@@ -9864,7 +9878,7 @@ static void exec_list(uint64_t handle, int depth) {
             break;
         case CMD_BIND_STORAGE_BUFFERS:
             if (r->x[0] < 6 && r->x[1] < 16 && r->x[2]) {
-                uint64_t cnt = r->x[2];
+                uint64_t cnt = rec_items(r, r->x[2], 16);
                 if (r->x[0] < 2) g_stage_desc_gen[r->x[0]]++;
                 if (__builtin_expect(cnt == 1, 1)) st.sbuf[r->x[0]][r->x[1]] = *(const Range *)x;
                 else {
@@ -9874,7 +9888,7 @@ static void exec_list(uint64_t handle, int depth) {
             }
             break;
         case CMD_BIND_TEXTURES:
-            if (r->x[0] < 6) {
+            if (r->x[0] < 6 && r->x[1] < 32) {
                 uint32_t stage = (uint32_t)r->x[0];
                 if (stage < 2) g_stage_desc_gen[stage]++;
                 uint32_t bm = st.tex_bound_mask[stage];
@@ -9882,7 +9896,9 @@ static void exec_list(uint64_t handle, int depth) {
                 uint32_t um = can_inc ? st.tex_uint_mask[stage] : 0;
                 NvnTexEntry *entries = can_inc ? (NvnTexEntry *)st.tpool->entries : NULL;
                 uint32_t tcount = can_inc ? (uint32_t)st.tpool->count : 0;
-                for (uint64_t i = 0; i < r->x[2] && r->x[1] + i < 32; i++) {
+                uint64_t n = rec_items(r, r->x[2], 8);
+                if (n > 32 - r->x[1]) n = 32 - r->x[1];
+                for (uint64_t i = 0; i < n; i++) {
                     uint64_t h;
                     memcpy(&h, (uint8_t *)x + i * 8, 8);
                     uint32_t u = (uint32_t)(r->x[1] + i);
@@ -9924,11 +9940,16 @@ static void exec_list(uint64_t handle, int depth) {
                 }
             }
             break;
-        case CMD_BIND_IMAGES:
+        case CMD_BIND_IMAGES: {
             if (r->x[0] < 2) g_stage_desc_gen[r->x[0]]++;
-            for (uint64_t i = 0; i < r->x[2] && r->x[1] + i < 8 && r->x[0] < 6; i++)
-                memcpy(&st.img[r->x[0]][r->x[1] + i], (uint8_t *)x + i * 8, 8);
+            if (r->x[0] < 6 && r->x[1] < 8) {
+                uint64_t n = rec_items(r, r->x[2], 8);
+                if (n > 8 - r->x[1]) n = 8 - r->x[1];
+                for (uint64_t i = 0; i < n; i++)
+                    memcpy(&st.img[r->x[0]][r->x[1] + i], (uint8_t *)x + i * 8, 8);
+            }
             break;
+        }
         case CMD_SET_TEXTURE_POOL: {
             NvnDescPool *tp = (NvnDescPool *)(uintptr_t)r->x[0];
             if (st.tpool != tp) {
@@ -10009,18 +10030,33 @@ static void exec_list(uint64_t handle, int depth) {
             }
             break;
         }
-        case CMD_SET_VIEWPORTS:
-            if (__builtin_expect(r->x[1] == 1 && r->x[0] < 16, 1)) memcpy(st.viewport[r->x[0]], x, 16);
-            else for (uint64_t i = 0; i < r->x[1] && r->x[0] + i < 16; i++) memcpy(st.viewport[r->x[0] + i], (uint8_t *)x + i * 16, 16);
+        case CMD_SET_VIEWPORTS: {
+            uint64_t first = r->x[0], n = rec_items(r, r->x[1], 16);
+            if (__builtin_expect(n == 1 && first < 16, 1)) memcpy(st.viewport[first], x, 16);
+            else if (first < 16) {
+                if (n > 16 - first) n = 16 - first;
+                for (uint64_t i = 0; i < n; i++) memcpy(st.viewport[first + i], (uint8_t *)x + i * 16, 16);
+            }
             break;
-        case CMD_SET_SCISSORS:
-            if (__builtin_expect(r->x[1] == 1 && r->x[0] < 16, 1)) memcpy(st.scissor[r->x[0]], x, 16);
-            else for (uint64_t i = 0; i < r->x[1] && r->x[0] + i < 16; i++) memcpy(st.scissor[r->x[0] + i], (uint8_t *)x + i * 16, 16);
+        }
+        case CMD_SET_SCISSORS: {
+            uint64_t first = r->x[0], n = rec_items(r, r->x[1], 16);
+            if (__builtin_expect(n == 1 && first < 16, 1)) memcpy(st.scissor[first], x, 16);
+            else if (first < 16) {
+                if (n > 16 - first) n = 16 - first;
+                for (uint64_t i = 0; i < n; i++) memcpy(st.scissor[first + i], (uint8_t *)x + i * 16, 16);
+            }
             break;
-        case CMD_SET_DEPTH_RANGES:
-            if (__builtin_expect(r->x[1] == 1 && r->x[0] < 16, 1)) memcpy(st.depth_range[r->x[0]], x, 8);
-            else for (uint64_t i = 0; i < r->x[1] && r->x[0] + i < 16; i++) memcpy(st.depth_range[r->x[0] + i], (uint8_t *)x + i * 8, 8);
+        }
+        case CMD_SET_DEPTH_RANGES: {
+            uint64_t first = r->x[0], n = rec_items(r, r->x[1], 8);
+            if (__builtin_expect(n == 1 && first < 16, 1)) memcpy(st.depth_range[first], x, 8);
+            else if (first < 16) {
+                if (n > 16 - first) n = 16 - first;
+                for (uint64_t i = 0; i < n; i++) memcpy(st.depth_range[first + i], (uint8_t *)x + i * 8, 8);
+            }
             break;
+        }
         case CMD_SET_BLEND_COLOR:
             if (memcmp(st.blend_color, x, 16) != 0) { memcpy(st.blend_color, x, 16); st.dyn_gen = ++g_dyn_gen; }
             break;
@@ -10048,7 +10084,14 @@ static void exec_list(uint64_t handle, int depth) {
         case CMD_SET_COPY_STRIDES: st.copy_row_stride = r->x[0]; st.copy_image_stride = r->x[1]; break;
         case CMD_BIND_XFB_BUFFERS: {  // [XCDE] T134 (first, count, NVNbufferRange[count])
             const uint64_t *rg = (const uint64_t *)r->extra;
-            for (uint64_t i = 0; i < r->x[1] && r->x[0] + i < 4; i++) { st.xfb_buf[r->x[0] + i].addr = rg[2 * i]; st.xfb_buf[r->x[0] + i].size = rg[2 * i + 1]; }
+            uint64_t first = r->x[0], n = rec_items(r, r->x[1], 16);
+            if (first < 4) {
+                if (n > 4 - first) n = 4 - first;
+                for (uint64_t i = 0; i < n; i++) {
+                    st.xfb_buf[first + i].addr = rg[2 * i];
+                    st.xfb_buf[first + i].size = rg[2 * i + 1];
+                }
+            }
             break;
         }
         // [XCDE] T136: Begin/Pause/Resume/End(cmd, control buffer). The control buffer holds the capture's write
@@ -10261,9 +10304,11 @@ static void exec_list(uint64_t handle, int depth) {
             split_submit();
             break;
         case CMD_UPDATE_UNIFORM_BUFFER:
-            watch_mem_note("inline uniform update", r->x[0] + r->x[2], r->x[3]);
-            xsh_retire_overlaps(r->x[0] + r->x[2], r->x[3]);
-            memcpy((void *)(uintptr_t)(r->x[0] + r->x[2]), x, r->x[3]);
+            {   uint64_t len = rec_items(r, r->x[3], 1);
+                watch_mem_note("inline uniform update", r->x[0] + r->x[2], len);
+                xsh_retire_overlaps(r->x[0] + r->x[2], len);
+                memcpy((void *)(uintptr_t)(r->x[0] + r->x[2]), x, len);
+            }
             guest_copy_flush();  // (cbuf copies shared within the submission are stale now)
             g_stage_desc_gen[0]++; g_stage_desc_gen[1]++;
             break;
@@ -10572,7 +10617,8 @@ static void scan_fences(uint64_t handle, uint64_t ticket, int depth) {
         case CMD_JUMP: p = r->x[0]; continue;
         case CMD_CALL: {
             const uint64_t *h = (const uint64_t *)r->extra;
-            for (uint64_t i = 0; i < r->x[0] && depth < 8; i++) scan_fences(h[i], ticket, depth + 1);
+            uint64_t n = rec_items(r, r->x[0], sizeof *h);
+            for (uint64_t i = 0; i < n && depth < 8; i++) scan_fences(h[i], ticket, depth + 1);
             break;
         }
         case CMD_FENCE_SYNC: if (r->x[0]) nvn_sync_mark(r->x[0], ticket); break;  // (sync: x1; the condition is x2)

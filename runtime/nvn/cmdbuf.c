@@ -120,6 +120,15 @@ static CmdRec *rec(Cpu *c, NvnCmdBuf *cb, uint32_t op, uint32_t extra) {
     return r;
 }
 
+// A record's payload length, checked before a guest count/size is narrowed to 32 bits. CmdRec.size
+// covers the header and is 32 bits, so the payload must leave room for both.
+#define CMD_MAX_PAYLOAD ((UINT32_MAX - (uint32_t)sizeof(CmdRec)) & ~7u)
+static uint32_t record_bytes(uint64_t count, uint32_t elem) {
+    if (elem && count > CMD_MAX_PAYLOAD / elem)
+        FATAL("nvn: command record too large (%llu x %u bytes)\n", (unsigned long long)count, elem);
+    return (uint32_t)(count * elem);
+}
+
 static inline int cmdbuf_elide_on(void) {
     static int on = -1;
     if (__builtin_expect(on < 0, 0)) {
@@ -253,47 +262,47 @@ NVN(nvnCommandBufferBindPolygonState) {
 }
 NVN(nvnCommandBufferBindVertexAttribState) {
     NvnCmdBuf *cb = cb_of(A(0));
-    uint32_t na = (uint32_t)A(1);
+    uint64_t na = A(1);
     const void *src = (const void *)(uintptr_t)A(2);
     if (na <= 32 && (!na || src) && cmdbuf_elide_on()) {
         if ((cb->cache.valid & (1u << 6)) && cb->cache.nattrib == na && (!na || memcmp(cb->cache.attrib, src, (size_t)na * 4) == 0)) return;
-        cb->cache.nattrib = na;
+        cb->cache.nattrib = (uint32_t)na;
         if (na) memcpy(cb->cache.attrib, src, (size_t)na * 4);
         cb->cache.valid |= (1u << 6);
     } else {
         cb->cache.valid &= ~(1u << 6);
     }
-    record_copy(c, CMD_BIND_VERTEX_ATTRIB, 2, na * 4);
+    record_copy(c, CMD_BIND_VERTEX_ATTRIB, 2, record_bytes(na, 4));
 }
 NVN(nvnCommandBufferBindVertexStreamState) {
     NvnCmdBuf *cb = cb_of(A(0));
-    uint32_t ns = (uint32_t)A(1);
+    uint64_t ns = A(1);
     const void *src = (const void *)(uintptr_t)A(2);
     if (ns <= 16 && (!ns || src) && cmdbuf_elide_on()) {
         if ((cb->cache.valid & (1u << 7)) && cb->cache.nstream == ns && (!ns || memcmp(cb->cache.stream, src, (size_t)ns * 8) == 0)) return;
-        cb->cache.nstream = ns;
+        cb->cache.nstream = (uint32_t)ns;
         if (ns) memcpy(cb->cache.stream, src, (size_t)ns * 8);
         cb->cache.valid |= (1u << 7);
     } else {
         cb->cache.valid &= ~(1u << 7);
     }
-    record_copy(c, CMD_BIND_VERTEX_STREAM, 2, ns * 8);
+    record_copy(c, CMD_BIND_VERTEX_STREAM, 2, record_bytes(ns, 8));
 }
 
 // (cmd, first, count, const NVNbufferRange*) and the single-binding forms
 NVN(nvnCommandBufferBindVertexBuffers) {
     NvnCmdBuf *cb = cb_of(A(0));
-    uint32_t first = (uint32_t)A(1), cnt = (uint32_t)A(2);
+    uint64_t first = A(1), cnt = A(2);
     const uint64_t *src = (const uint64_t *)(uintptr_t)A(3);
-    if (src && cnt && first < 16 && first + cnt <= 16 && cmdbuf_elide_on()) {
-        uint16_t mask = (uint16_t)(((1u << cnt) - 1u) << first);
+    if (src && cnt && first < 16 && cnt <= 16 - first && cmdbuf_elide_on()) {
+        uint16_t mask = (uint16_t)(((1u << (unsigned)cnt) - 1u) << (unsigned)first);
         if ((cb->cache.vbuf_valid & mask) == mask && memcmp(cb->cache.vbuf[first], src, (size_t)cnt * 16) == 0) return;
         memcpy(cb->cache.vbuf[first], src, (size_t)cnt * 16);
         cb->cache.vbuf_valid |= mask;
     } else if (first < 16) {
         cb->cache.vbuf_valid = 0;
     }
-    record_copy(c, CMD_BIND_VERTEX_BUFFERS, 3, cnt * 16);
+    record_copy(c, CMD_BIND_VERTEX_BUFFERS, 3, record_bytes(cnt, 16));
 }
 NVN(nvnCommandBufferBindVertexBuffer) {
     Snap s = snap(c);
@@ -311,17 +320,17 @@ NVN(nvnCommandBufferBindVertexBuffer) {
 // (cmd, stage, first, count, const NVNbufferRange*)
 NVN(nvnCommandBufferBindUniformBuffers) {
     NvnCmdBuf *cb = cb_of(A(0));
-    uint32_t stg = (uint32_t)A(1), first = (uint32_t)A(2), cnt = (uint32_t)A(3);
+    uint64_t stg = A(1), first = A(2), cnt = A(3);
     const uint64_t *src = (const uint64_t *)(uintptr_t)A(4);
-    if (src && cnt && stg < 6 && first < 18 && first + cnt <= 18 && cmdbuf_elide_on()) {
-        uint32_t mask = ((1u << cnt) - 1u) << first;
+    if (src && cnt && stg < 6 && first < 18 && cnt <= 18 - first && cmdbuf_elide_on()) {
+        uint32_t mask = ((1u << (unsigned)cnt) - 1u) << (unsigned)first;
         if ((cb->cache.ubuf_valid[stg] & mask) == mask && memcmp(cb->cache.ubuf[stg][first], src, (size_t)cnt * 16) == 0) return;
         memcpy(cb->cache.ubuf[stg][first], src, (size_t)cnt * 16);
         cb->cache.ubuf_valid[stg] |= mask;
     } else if (stg < 6) {
         cb->cache.ubuf_valid[stg] = 0;
     }
-    record_copy(c, CMD_BIND_UNIFORM_BUFFERS, 4, cnt * 16);
+    record_copy(c, CMD_BIND_UNIFORM_BUFFERS, 4, record_bytes(cnt, 16));
 }
 NVN(nvnCommandBufferBindUniformBuffer) {
     Snap s = snap(c);
@@ -336,7 +345,7 @@ NVN(nvnCommandBufferBindUniformBuffer) {
     r->x[0] = s.x[1]; r->x[1] = s.x[2]; r->x[2] = 1;
     memcpy(r->extra, &s.x[3], 16);
 }
-NVN(nvnCommandBufferBindStorageBuffers) { record_copy(c, CMD_BIND_STORAGE_BUFFERS, 4, (uint32_t)A(3) * 16); }
+NVN(nvnCommandBufferBindStorageBuffers) { record_copy(c, CMD_BIND_STORAGE_BUFFERS, 4, record_bytes(A(3), 16)); }
 NVN(nvnCommandBufferBindStorageBuffer) {
     Snap s = snap(c);
     CmdRec *r = record(c, CMD_BIND_STORAGE_BUFFERS, 16, &s);
@@ -346,17 +355,17 @@ NVN(nvnCommandBufferBindStorageBuffer) {
 // (cmd, stage, first, count, const handle*)
 NVN(nvnCommandBufferBindTextures) {
     NvnCmdBuf *cb = cb_of(A(0));
-    uint32_t stg = (uint32_t)A(1), first = (uint32_t)A(2), cnt = (uint32_t)A(3);
+    uint64_t stg = A(1), first = A(2), cnt = A(3);
     const uint64_t *src = (const uint64_t *)(uintptr_t)A(4);
-    if (src && cnt && stg < 6 && first < 32 && first + cnt <= 32 && cmdbuf_elide_on()) {
-        uint32_t mask = (cnt == 32 ? ~0u : ((1u << cnt) - 1u)) << first;
+    if (src && cnt && stg < 6 && first < 32 && cnt <= 32 - first && cmdbuf_elide_on()) {
+        uint32_t mask = (cnt == 32 ? ~0u : ((1u << (unsigned)cnt) - 1u)) << (unsigned)first;
         if ((cb->cache.tex_valid[stg] & mask) == mask && memcmp(&cb->cache.tex[stg][first], src, (size_t)cnt * 8) == 0) return;
         memcpy(&cb->cache.tex[stg][first], src, (size_t)cnt * 8);
         cb->cache.tex_valid[stg] |= mask;
     } else if (stg < 6) {
         cb->cache.tex_valid[stg] = 0;
     }
-    record_copy(c, CMD_BIND_TEXTURES, 4, cnt * 8);
+    record_copy(c, CMD_BIND_TEXTURES, 4, record_bytes(cnt, 8));
 }
 NVN(nvnCommandBufferBindTexture) {
     Snap s = snap(c);
@@ -371,14 +380,14 @@ NVN(nvnCommandBufferBindTexture) {
     r->x[0] = s.x[1]; r->x[1] = s.x[2]; r->x[2] = 1;
     memcpy(r->extra, &s.x[3], 8);
 }
-NVN(nvnCommandBufferBindImages) { record_copy(c, CMD_BIND_IMAGES, 4, (uint32_t)A(3) * 8); }
+NVN(nvnCommandBufferBindImages) { record_copy(c, CMD_BIND_IMAGES, 4, record_bytes(A(3), 8)); }
 NVN(nvnCommandBufferBindImage) {
     Snap s = snap(c);
     CmdRec *r = record(c, CMD_BIND_IMAGES, 8, &s);
     r->x[0] = s.x[1]; r->x[1] = s.x[2]; r->x[2] = 1;
     memcpy(r->extra, &s.x[3], 8);
 }
-NVN(nvnCommandBufferBindSeparateTextures) { record_copy(c, CMD_BIND_TEXTURES, 4, (uint32_t)A(3) * 8); }
+NVN(nvnCommandBufferBindSeparateTextures) { record_copy(c, CMD_BIND_TEXTURES, 4, record_bytes(A(3), 8)); }
 NVN(nvnCommandBufferBindSeparateTexture) {
     Snap s = snap(c);
     CmdRec *r = record(c, CMD_BIND_TEXTURES, 8, &s);
@@ -388,7 +397,7 @@ NVN(nvnCommandBufferBindSeparateTexture) {
 NVN(nvnCommandBufferBindSeparateSamplers) { (void)c; }
 NVN(nvnCommandBufferBindSeparateSampler) { (void)c; }
 // [XCDE] T134: transform feedback - (cmd, first, count, const NVNbufferRange*) and (cmd, index, address, size)
-NVN(nvnCommandBufferBindTransformFeedbackBuffers) { record_copy(c, CMD_BIND_XFB_BUFFERS, 3, (uint32_t)A(2) * 16); }
+NVN(nvnCommandBufferBindTransformFeedbackBuffers) { record_copy(c, CMD_BIND_XFB_BUFFERS, 3, record_bytes(A(2), 16)); }
 NVN(nvnCommandBufferBindTransformFeedbackBuffer) {
     Snap s = snap(c);
     CmdRec *r = record(c, CMD_BIND_XFB_BUFFERS, 16, &s);
@@ -436,7 +445,7 @@ NVN(nvnCommandBufferSetRenderTargets) {
 }
 
 // viewports/scissors/depth ranges
-NVN(nvnCommandBufferSetViewports) { record_copy(c, CMD_SET_VIEWPORTS, 3, (uint32_t)A(2) * 16); }
+NVN(nvnCommandBufferSetViewports) { record_copy(c, CMD_SET_VIEWPORTS, 3, record_bytes(A(2), 16)); }
 NVN(nvnCommandBufferSetViewport) {
     Snap s = snap(c);
     CmdRec *r = record(c, CMD_SET_VIEWPORTS, 16, &s);
@@ -444,7 +453,7 @@ NVN(nvnCommandBufferSetViewport) {
     r->x[0] = 0; r->x[1] = 1;
     memcpy(r->extra, v, 16);
 }
-NVN(nvnCommandBufferSetScissors) { record_copy(c, CMD_SET_SCISSORS, 3, (uint32_t)A(2) * 16); }
+NVN(nvnCommandBufferSetScissors) { record_copy(c, CMD_SET_SCISSORS, 3, record_bytes(A(2), 16)); }
 NVN(nvnCommandBufferSetScissor) {
     Snap s = snap(c);
     CmdRec *r = record(c, CMD_SET_SCISSORS, 16, &s);
@@ -452,7 +461,7 @@ NVN(nvnCommandBufferSetScissor) {
     r->x[0] = 0; r->x[1] = 1;
     memcpy(r->extra, v, 16);
 }
-NVN(nvnCommandBufferSetDepthRanges) { record_copy(c, CMD_SET_DEPTH_RANGES, 3, (uint32_t)A(2) * 8); }
+NVN(nvnCommandBufferSetDepthRanges) { record_copy(c, CMD_SET_DEPTH_RANGES, 3, record_bytes(A(2), 8)); }
 NVN(nvnCommandBufferSetDepthRange) {
     Snap s = snap(c);
     CmdRec *r = record(c, CMD_SET_DEPTH_RANGES, 8, &s);
@@ -653,7 +662,7 @@ NVN(nvnCommandBufferTiledDownsample) { (void)c; }
 NVN(nvnCommandBufferTiledDownsampleTextureView) { (void)c; }
 NVN(nvnCommandBufferResolveDepthBuffer) { (void)c; }
 // UpdateUniformBuffer(cmd, buffer, size, offset, dataSize, data)
-NVN(nvnCommandBufferUpdateUniformBuffer) { record_copy(c, CMD_UPDATE_UNIFORM_BUFFER, 5, (uint32_t)A(4)); }
+NVN(nvnCommandBufferUpdateUniformBuffer) { record_copy(c, CMD_UPDATE_UNIFORM_BUFFER, 5, record_bytes(A(4), 1)); }
 
 // ---- synchronization and misc
 NVN(nvnCommandBufferFenceSync) {
@@ -668,8 +677,8 @@ PLAIN(nvnCommandBufferWaitEvent, CMD_WAIT_EVENT)
 PLAIN(nvnCommandBufferReportCounter, CMD_REPORT_COUNTER)
 NVN(nvnCommandBufferReportValue) { (void)c; }
 PLAIN(nvnCommandBufferResetCounter, CMD_RESET_COUNTER)  // [XCDE] T139 (cmd, counter type): occlusion queries
-NVN(nvnCommandBufferCallCommands) { cmdbuf_cache_reset(cb_of(A(0))); record_copy(c, CMD_CALL, 2, (uint32_t)A(1) * 8); }
-NVN(nvnCommandBufferCopyCommands) { cmdbuf_cache_reset(cb_of(A(0))); record_copy(c, CMD_CALL, 2, (uint32_t)A(1) * 8); }
+NVN(nvnCommandBufferCallCommands) { cmdbuf_cache_reset(cb_of(A(0))); record_copy(c, CMD_CALL, 2, record_bytes(A(1), 8)); }
+NVN(nvnCommandBufferCopyCommands) { cmdbuf_cache_reset(cb_of(A(0))); record_copy(c, CMD_CALL, 2, record_bytes(A(1), 8)); }
 NVN(nvnCommandBufferInsertDebugMarker) { (void)c; }
 NVN(nvnCommandBufferInsertDebugMarkerDynamic) { (void)c; }
 NVN(nvnCommandBufferInsertDebugMarkerStatic) { (void)c; }
