@@ -856,6 +856,10 @@ void backend_texture_destroyed(NvnTexture *t) {
         extern void vk_alias_texture_destroyed(NvnTexture *t);  // (exec.c copy aliases: a source's contents handed over)
         vk_alias_texture_destroyed(t);
         live_remove(b);
+        // [XCDE] only here is the shared image's backend really going away: a texture alias finalized earlier keeps it
+        // (and the temporal velocity / scene-depth state that points at it) alive.
+        tmp_velocity_gone(b);
+        vk_tmp_depth_gone(b);
         destroy_image(b);
         free(b->pending_rgba);
         free(b);

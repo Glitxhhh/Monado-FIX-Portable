@@ -4836,13 +4836,10 @@ static int nsnaps;
 // [XCDE] issue #25: a freed texture's address can be reused by a new one; without this the
 // snapshot caches still match it by pointer and a stale snapshot is bound (textures that
 // "jump", broken models after long sessions).
-void vk_tmp_depth_texture_gone(NvnTexture *t);  // (tmp_depth state, below with the camera)
 void vk_texture_gone(NvnTexture *t) {
     snapshots_invalidate(t);
     for (int k = 0; k < 8; k++) if (snap_tex[k] == t) { snap_tex[k] = NULL; snap_ok[k] = false; snap_ok_mask &= (uint8_t)~(1u << k); }
     for (int k = 0; k < nsnaps; k++) if (snaps[k].key == t) snaps[k].key = NULL;  // (image is reused, key is not)
-    vk_tmp_depth_texture_gone(t);
-    tmp_velocity_gone((TexBackend *)t->backend);
 }
 
 static NvnTexture *shader_texture_object(int stage, ShaderTexture *st_) {
@@ -7238,7 +7235,7 @@ static NvnTexture *thumbnail_target(void) {
 // depth. Draws into that depth with the depth test on get the frame's sub-pixel jitter (viewport offset, render pixels).
 static TmpCamera tmp_cam;            // this frame's (ok = found)
 static uint64_t tmp_frame = ~0ull;
-static NvnTexture *tmp_depth_tex;    // the scene depth (kept across frames: the prepass draws before the camera is seen)
+static TexBackend *tmp_depth;        // the scene depth backend (kept across frames: the prepass draws before the camera is seen)
 static float tmp_jit[2];
 static bool tmp_cam_check(const float *f, TmpCamera *c) {
     if (fabsf(f[24]) > 1e-4f || fabsf(f[25]) > 1e-4f || fabsf(f[26] + 1.0f) > 1e-4f || fabsf(f[27]) > 1e-4f) return false;
@@ -7274,7 +7271,7 @@ static bool tmp_dm1 = true;          // the scene draws' NVN depth mode (clip z 
 void vk_tmp_frame_state(const TmpCamera **cam, uint64_t *frame, TexBackend **depth, const float **jit, bool *dm1) {
     *cam = &tmp_cam;
     *frame = tmp_frame;
-    *depth = tmp_depth_tex ? (TexBackend *)tmp_depth_tex->backend : NULL;
+    *depth = tmp_depth;
     *jit = tmp_jit;
     *dm1 = tmp_dm1;
 }
@@ -7282,11 +7279,11 @@ void vk_tmp_frame_state(const TmpCamera **cam, uint64_t *frame, TexBackend **dep
 // A world camera bound over another depth target (shadow maps, reflections, a smaller copy) is not the scene's: taking
 // it gave the upscalers the wrong camera and jittered the wrong draws.
 static uint64_t tmp_cam_frame = ~0ull;
-// [XCDE] the kept scene depth object is being freed (resolution / level change, reboot): drop it and its camera before
-// the next prepass or present dereferences the freed NvnTexture. The next draw with the scene camera finds both again.
-void vk_tmp_depth_texture_gone(NvnTexture *t) {
-    if (tmp_depth_tex != t) return;
-    tmp_depth_tex = NULL;
+// [XCDE] the kept scene depth backend is finally being freed (not just one alias of its image): drop it and its camera
+// before the next prepass or present dereferences the freed TexBackend. The next draw with the scene camera finds both.
+void vk_tmp_depth_gone(TexBackend *b) {
+    if (tmp_depth != b) return;
+    tmp_depth = NULL;
     tmp_cam.ok = false;
     tmp_cam_frame = ~0ull;
 }
@@ -7322,13 +7319,13 @@ static void tmp_draw(const Prog *pr, float *jx, float *jy) {
                 break;
             }
             tmp_cam = c;
-            tmp_depth_tex = st.rt.depth;
+            tmp_depth = (TexBackend *)st.rt.depth->backend;
             tmp_dm1 = pr->vkey.depth_minus_one;
             tmp_cam_frame = fr;
             break;
         }
     // (the same image: the game draws its prepass and colour passes through different texture objects over one depth)
-    TexBackend *db = st.rt.depth->backend, *sb = tmp_depth_tex ? tmp_depth_tex->backend : NULL;
+    TexBackend *db = st.rt.depth->backend, *sb = tmp_depth;
     static int nojit = -1;
     if (nojit < 0) nojit = getenv("XCDE_TMP_NOJITTER") != NULL;  // (tests)
     static int bysize = -1;
