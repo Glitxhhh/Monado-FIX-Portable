@@ -9,6 +9,7 @@
 
 #define AM_NO_MESSAGE MAKE_RESULT(128, 3)
 #define AM_NO_DATA MAKE_RESULT(128, 2)
+#define AM_INVALID_STORAGE_OFFSET MAKE_RESULT(128, 503)
 
 static uint32_t msg_event_r, msg_event_w;
 static KEvent *msg_event;
@@ -107,7 +108,10 @@ static void storage_accessor(Service *s, IpcReq *req, IpcResp *resp) {
     case 10: {  // Write(offset, A)
         int64_t off = IN(int64_t, 0);
         IpcBuf *a = in_buf(req, 0);
-        if (!a || off < 0 || (uint64_t)off >= st->size) break;
+        if (!a || off < 0 || (uint64_t)off > st->size) {
+            resp->result = AM_INVALID_STORAGE_OFFSET;
+            break;
+        }
         uint64_t n = a->size;
         if (n > st->size - (uint64_t)off) n = st->size - (uint64_t)off;
         if (n) memcpy(st->data + off, (void *)(uintptr_t)a->addr, n);
@@ -116,7 +120,10 @@ static void storage_accessor(Service *s, IpcReq *req, IpcResp *resp) {
     case 11: {  // Read(offset, B)
         int64_t off = IN(int64_t, 0);
         IpcBuf *b = out_buf(req, 0);
-        if (!b || off < 0 || (uint64_t)off >= st->size) break;
+        if (!b || off < 0 || (uint64_t)off > st->size) {
+            resp->result = AM_INVALID_STORAGE_OFFSET;
+            break;
+        }
         uint64_t n = b->size;
         if (n > st->size - (uint64_t)off) n = st->size - (uint64_t)off;
         if (n) memcpy((void *)(uintptr_t)b->addr, st->data + off, n);

@@ -1,5 +1,6 @@
 // IStorageAccessor range checks (runtime/services/am.c): a negative or past-the-end offset and a missing buffer
-// descriptor are rejected instead of copying before/after the storage or wrapping the copy length.
+// descriptor return AM_INVALID_STORAGE_OFFSET instead of copying before/after the storage or wrapping the copy length;
+// offset == size is a valid zero-length operation.
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -39,7 +40,7 @@ static bool canaries_intact(void) {
     return true;
 }
 
-static void accessor(uint32_t cmd, int64_t off, IpcBuf *buf, bool out) {
+static uint32_t accessor(uint32_t cmd, int64_t off, IpcBuf *buf, bool out) {
     uint8_t data[8];
     memcpy(data, &off, sizeof off);
     IpcReq req = {0};
@@ -54,6 +55,7 @@ static void accessor(uint32_t cmd, int64_t off, IpcBuf *buf, bool out) {
     AmStorage st = {.data = g.data, .size = sizeof g.data};
     Service svc = {.name = "IStorageAccessor", .state = &st};
     storage_accessor(&svc, &req, &resp);
+    return resp.result;
 }
 
 int main(void) {
@@ -63,38 +65,68 @@ int main(void) {
     reset_storage();
     memset(src, 0xAB, sizeof src);
     IpcBuf a = {(uint64_t)(uintptr_t)src, 4};
-    accessor(10, 3, &a, false);
+    CHECK(accessor(10, 3, &a, false) == 0);
     CHECK(g.data[2] == 0x22 && g.data[3] == 0xAB && g.data[6] == 0xAB && g.data[7] == 0x22);
     CHECK(canaries_intact());
 
-    // A copy that runs past the end is clamped to the storage size.
+    // A successful in-range read copies exactly the requested bytes.
+    reset_storage();
+    for (size_t i = 0; i < sizeof g.data; i++) g.data[i] = (uint8_t)(i + 1);
+    memset(dst, 0xEE, sizeof dst);
+    IpcBuf b = {(uint64_t)(uintptr_t)dst, 8};
+    CHECK(accessor(11, 2, &b, true) == 0);
+    CHECK(memcmp(dst, g.data + 2, 8) == 0);
+    for (size_t i = 8; i < sizeof dst; i++) CHECK(dst[i] == 0xEE);
+
+    // A write that runs past the end is clamped to the storage size.
     reset_storage();
     a.size = sizeof src;
-    accessor(10, 14, &a, false);
+    CHECK(accessor(10, 14, &a, false) == 0);
     CHECK(g.data[14] == 0xAB && g.data[15] == 0xAB);
     CHECK(canaries_intact());
 
-    // Negative offset: neither write nor read touches anything.
+    // A read that runs past the end is clamped too.
+    reset_storage();
+    for (size_t i = 0; i < sizeof g.data; i++) g.data[i] = (uint8_t)(i + 1);
+    memset(dst, 0xEE, sizeof dst);
+    b.size = 8;
+    CHECK(accessor(11, 13, &b, true) == 0);
+    CHECK(memcmp(dst, g.data + 13, 3) == 0);
+    for (size_t i = 3; i < sizeof dst; i++) CHECK(dst[i] == 0xEE);
+    CHECK(canaries_intact());
+
+    // offset == size is a valid zero-length operation.
+    reset_storage();
+    a.size = 4;
+    CHECK(accessor(10, (int64_t)sizeof g.data, &a, false) == 0);
+    CHECK(canaries_intact());
+    for (size_t i = 0; i < sizeof g.data; i++) CHECK(g.data[i] == 0x22);
+    memset(dst, 0xEE, sizeof dst);
+    b.size = sizeof dst;
+    CHECK(accessor(11, (int64_t)sizeof g.data, &b, true) == 0);
+    for (size_t i = 0; i < sizeof dst; i++) CHECK(dst[i] == 0xEE);
+
+    // Negative offset: an error, and neither write nor read touches anything.
     reset_storage();
     memset(dst, 0xEE, sizeof dst);
     a.size = 4;
-    accessor(10, -4, &a, false);
+    CHECK(accessor(10, -4, &a, false) == AM_INVALID_STORAGE_OFFSET);
     CHECK(canaries_intact());
     for (size_t i = 0; i < sizeof g.data; i++) CHECK(g.data[i] == 0x22);
-    IpcBuf b = {(uint64_t)(uintptr_t)dst, sizeof dst};
-    accessor(11, -4, &b, true);
+    b.size = sizeof dst;
+    CHECK(accessor(11, -4, &b, true) == AM_INVALID_STORAGE_OFFSET);
     for (size_t i = 0; i < sizeof dst; i++) CHECK(dst[i] == 0xEE);
 
-    // Past-the-end offset: no copy (the old size - offset wrapped to a huge length).
-    accessor(10, (int64_t)sizeof g.data + 4, &a, false);
+    // Past-the-end offset: an error, no copy (the old size - offset wrapped to a huge length).
+    CHECK(accessor(10, (int64_t)sizeof g.data + 4, &a, false) == AM_INVALID_STORAGE_OFFSET);
     CHECK(canaries_intact());
     for (size_t i = 0; i < sizeof g.data; i++) CHECK(g.data[i] == 0x22);
-    accessor(11, (int64_t)sizeof g.data + 4, &b, true);
+    CHECK(accessor(11, (int64_t)sizeof g.data + 4, &b, true) == AM_INVALID_STORAGE_OFFSET);
     for (size_t i = 0; i < sizeof dst; i++) CHECK(dst[i] == 0xEE);
 
-    // Missing descriptor: no dereference.
-    accessor(10, 0, NULL, false);
-    accessor(11, 0, NULL, true);
+    // Missing descriptor: an error, no dereference.
+    CHECK(accessor(10, 0, NULL, false) == AM_INVALID_STORAGE_OFFSET);
+    CHECK(accessor(11, 0, NULL, true) == AM_INVALID_STORAGE_OFFSET);
     CHECK(canaries_intact());
     for (size_t i = 0; i < sizeof g.data; i++) CHECK(g.data[i] == 0x22);
 
